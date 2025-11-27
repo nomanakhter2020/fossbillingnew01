@@ -454,12 +454,20 @@ final class ServiceTest extends \BBTestCase
         $systemService = $this->createMock(\Box\Mod\System\Service::class);
         $systemService->expects($this->atLeastOnce())
             ->method('getParamValue');
+        
+        $currencyRepositoryMock = $this->getMockBuilder('\\' . \Box\Mod\Currency\Repository\CurrencyRepository::class)
+            ->disableOriginalConstructor()
+            ->getMock();
+        $currencyRepositoryMock->expects($this->atLeastOnce())
+            ->method('getRateByCode')
+            ->willReturn(1.0);
 
-        $currencyService = $this->createMock(\Box\Mod\Currency\Service::class);
-        $currencyService->expects($this->atLeastOnce())
-            ->method('getRateByCode');
-
-        $eventManagerMock = $this->createMock('\Box_EventManager');
+        $currencyServiceMock = $this->getMockBuilder('\\' . \Box\Mod\Currency\Service::class)
+            ->onlyMethods(['getCurrencyRepository'])->getMock();
+        $currencyServiceMock->expects($this->atLeastOnce())->method('getCurrencyRepository')
+            ->willReturn($currencyRepositoryMock);
+        
+        $eventManagerMock = $this->getMockBuilder('\Box_EventManager')->getMock();
         $eventManagerMock->expects($this->atLeastOnce())
             ->method('fire');
 
@@ -471,15 +479,15 @@ final class ServiceTest extends \BBTestCase
             ->method('store');
 
         $di = new \Pimple\Container();
-        $di['mod_service'] = $di->protect(function ($serviceName, $sub = '') use ($systemService, $itemInvoiceServiceMock, $currencyService) {
+        $di['mod_service'] = $di->protect(function ($serviceName, $sub = '') use ($systemService, $itemInvoiceServiceMock, $currencyServiceMock) {
             if ($serviceName == 'system') {
                 return $systemService;
             }
             if ($sub == 'InvoiceItem') {
                 return $itemInvoiceServiceMock;
             }
-            if ($serviceName == 'Currency') {
-                return $currencyService;
+            if ($serviceName == 'currency') {
+                return $currencyServiceMock;
             }
         });
         $di['db'] = $dbMock;
@@ -500,9 +508,14 @@ final class ServiceTest extends \BBTestCase
 
         $invoiceModel = new \Model_Invoice();
         $invoiceModel->loadBean(new \DummyBean());
-        $currencyService = $this->createMock(\Box\Mod\Currency\Service::class);
+        $invoiceModel->currency = 'USD';
+        $invoiceModel->refund = 0;
+        $currencyService = $this->getMockBuilder('\\' . \Box\Mod\Currency\Service::class)
+            ->onlyMethods(['toBaseCurrency'])
+            ->getMock();
         $currencyService->expects($this->atLeastOnce())
-            ->method('toBaseCurrency');
+            ->method('toBaseCurrency')
+            ->willReturn(0.0);
 
         $dbMock = $this->createMock('\Box_Database');
         $dbMock->expects($this->atLeastOnce())
@@ -543,13 +556,24 @@ final class ServiceTest extends \BBTestCase
         $invoiceModel = new \Model_Invoice();
         $invoiceModel->loadBean(new \DummyBean());
 
-        $currencyModel = new \Model_Currency();
-        $currencyModel->loadBean(new \DummyBean());
+        $currencyModel = $this->getMockBuilder('\\' . \Box\Mod\Currency\Entity\Currency::class)
+            ->disableOriginalConstructor()
+            ->getMock();
 
-        $currencyService = $this->createMock(\Box\Mod\Currency\Service::class);
-        $currencyService->expects($this->atLeastOnce())
-            ->method('getDefault')
-            ->willReturn($currencyModel);
+        $currencyService = new class($currencyModel) {
+            public int $getDefaultCalls = 0;
+
+            public function __construct(private \Box\Mod\Currency\Entity\Currency $currency)
+            {
+            }
+
+            public function getDefault(): \Box\Mod\Currency\Entity\Currency
+            {
+                $this->getDefaultCalls++;
+
+                return $this->currency;
+            }
+        };
 
         $itemInvoiceServiceMock = $this->createMock(ServiceInvoiceItem::class);
         $itemInvoiceServiceMock->expects($this->atLeastOnce())
@@ -580,6 +604,7 @@ final class ServiceTest extends \BBTestCase
         $serviceMock->setDi($di);
         $result = $serviceMock->prepareInvoice($clientModel, $data);
         $this->assertInstanceOf('Model_Invoice', $result);
+        $this->assertSame(1, $currencyService->getDefaultCalls);
     }
 
     public function testSetInvoiceDefaults(): void
